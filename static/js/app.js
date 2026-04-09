@@ -2,162 +2,133 @@
    Tennis Radar – Frontend Logic
    ══════════════════════════════════════════════ */
 
-/* ─── State ─── */
 let currentQuery = 'tennis';
-let ytApiKey = localStorage.getItem('ytApiKey') || '';
-let activeTab = 'youtube';
+let activeTab = 'reddit';
 
 /* ─── Init ─── */
 document.addEventListener('DOMContentLoaded', () => {
-  // Restore API key
-  if (ytApiKey) document.getElementById('ytApiKey').value = ytApiKey;
-
   initTabs();
-  initSettings();
   initSearch();
   initKeywordAnalyzer();
-
-  // Load default data
-  loadYouTube();
+  loadReddit();
 });
 
 /* ══════════ TABS ══════════ */
 function initTabs() {
   document.querySelectorAll('.tab').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const tab = btn.dataset.tab;
-      switchTab(tab);
-    });
+    btn.addEventListener('click', () => switchTab(btn.dataset.tab));
   });
 }
 
 function switchTab(tab) {
   activeTab = tab;
-  document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+  document.querySelectorAll('.tab').forEach(b =>
+    b.classList.toggle('active', b.dataset.tab === tab));
   document.querySelectorAll('.tab-panel').forEach(p => {
     p.classList.toggle('active', p.id === `panel-${tab}`);
     p.classList.toggle('hidden', p.id !== `panel-${tab}`);
   });
 
-  // Lazy-load each platform
-  if (tab === 'twitter' && !document.querySelector('.tweet-card')) loadTwitter();
-  if (tab === 'instagram' && !document.querySelector('.ig-section')) loadInstagram();
-}
-
-/* ══════════ SETTINGS ══════════ */
-function initSettings() {
-  const panel = document.getElementById('settingsPanel');
-  document.getElementById('settingsBtn').addEventListener('click', () => {
-    panel.classList.toggle('hidden');
-  });
-  document.getElementById('closeSettings').addEventListener('click', () => {
-    panel.classList.add('hidden');
-  });
-  document.getElementById('saveSettings').addEventListener('click', () => {
-    ytApiKey = document.getElementById('ytApiKey').value.trim();
-    localStorage.setItem('ytApiKey', ytApiKey);
-    panel.classList.add('hidden');
-    loadYouTube();
-  });
+  if (tab === 'twitter'   && !document.querySelector('.tweet-card'))  loadTwitter();
+  if (tab === 'instagram' && !document.querySelector('.ig-section'))  loadInstagram();
 }
 
 /* ══════════ SEARCH ══════════ */
 function initSearch() {
   const input = document.getElementById('globalSearch');
-  const btn = document.getElementById('searchBtn');
-  const refreshBtn = document.getElementById('refreshBtn');
-
   const doSearch = () => {
     const q = input.value.trim() || 'tennis';
     currentQuery = q;
-    if (activeTab === 'youtube') loadYouTube();
-    else if (activeTab === 'twitter') loadTwitter();
+    if (activeTab === 'reddit')  loadReddit();
+    if (activeTab === 'twitter') loadTwitter();
   };
-
-  btn.addEventListener('click', doSearch);
+  document.getElementById('searchBtn').addEventListener('click', doSearch);
   input.addEventListener('keydown', e => { if (e.key === 'Enter') doSearch(); });
-  refreshBtn.addEventListener('click', () => {
-    if (activeTab === 'youtube') loadYouTube(true);
-    else if (activeTab === 'twitter') loadTwitter(true);
-    else if (activeTab === 'instagram') loadInstagram(true);
+  document.getElementById('refreshBtn').addEventListener('click', () => {
+    if (activeTab === 'reddit')    loadReddit(true);
+    if (activeTab === 'twitter')   loadTwitter(true);
+    if (activeTab === 'instagram') loadInstagram(true);
   });
-
-  document.getElementById('ytOrder').addEventListener('change', loadYouTube);
+  document.getElementById('redditSort').addEventListener('change', loadReddit);
+  document.getElementById('redditSub').addEventListener('change', loadReddit);
 }
 
-/* ══════════ YOUTUBE ══════════ */
-async function loadYouTube(force = false) {
-  const grid = document.getElementById('ytGrid');
-  const status = document.getElementById('ytStatus');
-  const order = document.getElementById('ytOrder').value;
+/* ══════════ REDDIT ══════════ */
+async function loadReddit(force = false) {
+  const list   = document.getElementById('redditList');
+  const status = document.getElementById('redditStatus');
+  const sort   = document.getElementById('redditSort').value;
+  const sub    = document.getElementById('redditSub').value;
 
-  grid.innerHTML = '<div class="skeleton-grid">' + Array(6).fill('<div class="skeleton-card"></div>').join('') + '</div>';
+  list.innerHTML = '<div class="skeleton-list">' +
+    Array(6).fill('<div class="skeleton-row"></div>').join('') + '</div>';
   status.textContent = '加载中…';
 
-  const params = new URLSearchParams({ q: currentQuery, order });
-  if (ytApiKey) params.set('key', ytApiKey);
-
   try {
-    const res = await fetch(`/api/youtube?${params}`);
+    const res  = await fetch(`/api/reddit?sub=${sub}&sort=${sort}&limit=25`);
     const data = await res.json();
 
+    list.innerHTML = '';
+
     if (data.source === 'mock') {
-      grid.innerHTML = `<div class="mock-notice">💡 ${data.message || '使用示例数据'} · <span style="color:var(--accent);cursor:pointer;" onclick="document.getElementById('settingsBtn').click()">点此配置 API Key</span></div>`;
-    } else {
-      grid.innerHTML = '';
+      list.insertAdjacentHTML('beforeend',
+        `<div class="mock-notice">⚠ ${data.message}</div>`);
     }
 
-    const videos = data.videos || [];
-    if (!videos.length) {
-      grid.insertAdjacentHTML('beforeend', '<p class="loading-placeholder">未找到相关视频</p>');
+    const posts = data.posts || [];
+    if (!posts.length) {
+      list.innerHTML = '<p class="loading-placeholder">暂无帖子数据</p>';
       status.textContent = '';
       return;
     }
 
-    videos.forEach(v => {
-      const card = createYtCard(v);
-      grid.appendChild(card);
-    });
-
-    status.textContent = `${videos.length} 个视频`;
+    posts.forEach(p => list.appendChild(createRedditCard(p)));
+    status.textContent = `${posts.length} 条帖子`;
   } catch (e) {
-    grid.innerHTML = `<div class="error-msg">加载失败：${e.message}</div>`;
+    list.innerHTML = `<div class="error-msg">加载失败：${e.message}</div>`;
   }
 }
 
-function createYtCard(v) {
-  const card = document.createElement('div');
-  card.className = 'yt-card';
-  card.addEventListener('click', () => window.open(v.url, '_blank'));
+function createRedditCard(p) {
+  const a = document.createElement('a');
+  a.className = 'reddit-card';
+  a.href = p.url;
+  a.target = '_blank';
+  a.rel = 'noopener';
 
-  const thumbHtml = v.thumbnail
-    ? `<img class="yt-thumb" src="${v.thumbnail}" alt="${escHtml(v.title)}" loading="lazy" />`
-    : `<div class="yt-thumb-placeholder">▶</div>`;
+  const age = p.created ? fmtAge(p.created * 1000) : '';
+  const flairHtml = p.flair ? `<span class="reddit-flair">${escHtml(p.flair)}</span>` : '';
+  const thumbHtml = p.thumbnail
+    ? `<img class="reddit-thumb" src="${escHtml(p.thumbnail)}" alt="" loading="lazy" />`
+    : '';
 
-  const date = v.published ? new Date(v.published).toLocaleDateString('zh-CN') : '';
-
-  card.innerHTML = `
-    ${thumbHtml}
-    <div class="yt-body">
-      <div class="yt-title">${escHtml(v.title)}</div>
-      <div class="yt-channel">${escHtml(v.channel)} · ${date}</div>
-      <div class="yt-stats">
-        <span class="yt-stat yt-views">▶ ${v.views}</span>
-        <span class="yt-stat">👍 ${v.likes}</span>
-        <span class="yt-stat">💬 ${v.comments}</span>
+  a.innerHTML = `
+    <div class="reddit-score">
+      <span class="reddit-score-arrow">▲</span>
+      <span class="reddit-score-num">${p.score}</span>
+    </div>
+    <div class="reddit-body">
+      <div class="reddit-title">${escHtml(p.title)}</div>
+      <div class="reddit-meta">
+        ${flairHtml}
+        <span>💬 ${p.comments}</span>
+        <span>u/${escHtml(p.author)}</span>
+        <span>${age}</span>
+        ${p.domain && p.domain !== 'self.tennis' ? `<span class="reddit-flair">${escHtml(p.domain)}</span>` : ''}
       </div>
-    </div>`;
-  return card;
+    </div>
+    ${thumbHtml}`;
+  return a;
 }
 
 /* ══════════ TWITTER ══════════ */
 async function loadTwitter(force = false) {
-  const grid = document.getElementById('twGrid');
+  const grid   = document.getElementById('twGrid');
   const status = document.getElementById('twStatus');
   grid.innerHTML = '<div class="loading-placeholder">正在从 Nitter RSS 加载 X 内容…</div>';
 
   try {
-    const res = await fetch(`/api/twitter?q=${encodeURIComponent(currentQuery)}`);
+    const res  = await fetch(`/api/twitter?q=${encodeURIComponent(currentQuery)}`);
     const data = await res.json();
 
     grid.innerHTML = '';
@@ -174,11 +145,7 @@ async function loadTwitter(force = false) {
       return;
     }
 
-    tweets.forEach(t => {
-      const card = createTweetCard(t);
-      grid.appendChild(card);
-    });
-
+    tweets.forEach(t => grid.appendChild(createTweetCard(t)));
     status.textContent = `${tweets.length} 条推文`;
   } catch (e) {
     grid.innerHTML = `<div class="error-msg">加载失败：${e.message}</div>`;
@@ -188,18 +155,14 @@ async function loadTwitter(force = false) {
 function createTweetCard(t) {
   const card = document.createElement('div');
   card.className = 'tweet-card';
-
   const date = t.published ? fmtDate(t.published) : '';
-
   card.innerHTML = `
     <div class="tweet-header">
       <span class="tweet-author">${escHtml(t.title || t.author || 'Unknown')}</span>
       <span class="tweet-date">${date}</span>
     </div>
     <div class="tweet-content">${escHtml(t.content || '')}</div>
-    <a class="tweet-link" href="${escHtml(t.url)}" target="_blank" rel="noopener">
-      查看原文 →
-    </a>`;
+    <a class="tweet-link" href="${escHtml(t.url)}" target="_blank" rel="noopener">查看原文 →</a>`;
   return card;
 }
 
@@ -209,30 +172,25 @@ async function loadInstagram(force = false) {
   container.innerHTML = '<div class="loading-placeholder">加载中…</div>';
 
   try {
-    const res = await fetch('/api/instagram');
+    const res  = await fetch('/api/instagram');
     const data = await res.json();
 
     container.innerHTML = `
       <div class="ig-section">
-        <h3>
-          <svg viewBox="0 0 24 24" fill="currentColor" width="14" height="14"><path d="M12 2.163c3.204 0 3.584.012 4.85.07 3.252.148 4.771 1.691 4.919 4.919.058 1.265.069 1.645.069 4.849 0 3.205-.012 3.584-.069 4.849-.149 3.225-1.664 4.771-4.919 4.919-1.266.058-1.644.07-4.85.07-3.204 0-3.584-.012-4.849-.07-3.26-.149-4.771-1.699-4.919-4.92-.058-1.265-.07-1.644-.07-4.849 0-3.204.013-3.583.07-4.849.149-3.227 1.664-4.771 4.919-4.919 1.266-.057 1.645-.069 4.849-.069zM12 0C8.741 0 8.333.014 7.053.072 2.695.272.273 2.69.073 7.052.014 8.333 0 8.741 0 12c0 3.259.014 3.668.072 4.948.2 4.358 2.618 6.78 6.98 6.98C8.333 23.986 8.741 24 12 24c3.259 0 3.668-.014 4.948-.072 4.354-.2 6.782-2.618 6.979-6.98.059-1.28.073-1.689.073-4.948 0-3.259-.014-3.667-.072-4.947-.196-4.354-2.617-6.78-6.979-6.98C15.668.014 15.259 0 12 0zm0 5.838a6.162 6.162 0 1 0 0 12.324 6.162 6.162 0 0 0 0-12.324zM12 16a4 4 0 1 1 0-8 4 4 0 0 1 0 8zm6.406-11.845a1.44 1.44 0 1 0 0 2.881 1.44 1.44 0 0 0 0-2.881z"/></svg>
-          热门话题标签 – 点击直达 Instagram
-        </h3>
+        <h3>热门话题标签 – 点击直达 Instagram</h3>
         <div class="ig-tags" id="igTags"></div>
       </div>
       <div class="ig-section">
-        <h3>顶级网球账号</h3>
+        <h3>顶级网球官方账号</h3>
         <div class="ig-accounts" id="igAccounts"></div>
       </div>`;
 
     const tagsEl = document.getElementById('igTags');
     (data.tags || []).forEach(tag => {
-      const a = document.createElement('a');
-      a.className = 'ig-tag';
-      a.href = tag.url;
-      a.target = '_blank';
-      a.rel = 'noopener';
-      a.textContent = tag.label;
+      const a = Object.assign(document.createElement('a'), {
+        className: 'ig-tag', href: tag.url,
+        target: '_blank', rel: 'noopener', textContent: tag.label,
+      });
       tagsEl.appendChild(a);
     });
 
@@ -263,7 +221,7 @@ function initKeywordAnalyzer() {
 }
 
 async function runKeywordAnalysis() {
-  const seed = document.getElementById('kwSeed').value.trim() || 'tennis';
+  const seed      = document.getElementById('kwSeed').value.trim() || 'tennis';
   const resultsEl = document.getElementById('kwResults');
   const loadingEl = document.getElementById('kwLoading');
 
@@ -271,7 +229,7 @@ async function runKeywordAnalysis() {
   loadingEl.classList.remove('hidden');
 
   try {
-    const res = await fetch(`/api/keywords?seed=${encodeURIComponent(seed)}`);
+    const res  = await fetch(`/api/keywords?seed=${encodeURIComponent(seed)}`);
     const data = await res.json();
 
     loadingEl.classList.add('hidden');
@@ -281,7 +239,8 @@ async function runKeywordAnalysis() {
     renderArticleIdeas(data.keywords || {}, seed);
   } catch (e) {
     loadingEl.classList.add('hidden');
-    document.getElementById('kwGroups').innerHTML = `<div class="error-msg">分析失败：${e.message}</div>`;
+    document.getElementById('kwGroups').innerHTML =
+      `<div class="error-msg">分析失败：${e.message}</div>`;
     resultsEl.classList.remove('hidden');
   }
 }
@@ -329,35 +288,34 @@ function renderKeywordGroups(keywords) {
 }
 
 function renderArticleIdeas(keywords, seed) {
-  const list = document.getElementById('kwIdeasList');
+  const list   = document.getElementById('kwIdeasList');
   list.innerHTML = '';
 
-  // Generate concrete article title suggestions from keywords
   const allKws = Object.values(keywords).flat();
   const templates = [
-    kw => `《${capitalize(kw)}：完整初学者指南》`,
-    kw => `《${capitalize(kw)} – 专业教练的 7 个核心技巧》`,
-    kw => `《为什么你的 ${kw} 没有进步？常见的 5 大错误》`,
-    kw => `《${capitalize(kw)} 终极指南：从入门到进阶》`,
-    kw => `《${capitalize(kw)}：你必须知道的 10 件事》`,
-    kw => `《如何快速提升 ${kw}？专业选手的秘密训练法》`,
-    kw => `《${capitalize(seed)} 博主推荐：最值得练习的 ${kw} 方法》`,
-    kw => `《${capitalize(kw)} vs 传统方法：哪种更适合业余选手？》`,
+    kw => `${capitalize(kw)}：完整初学者指南`,
+    kw => `${capitalize(kw)} – 专业教练的 7 个核心技巧`,
+    kw => `为什么你的 ${kw} 没有进步？常见的 5 大错误`,
+    kw => `${capitalize(kw)} 终极指南：从入门到进阶`,
+    kw => `${capitalize(kw)}：你必须知道的 10 件事`,
+    kw => `如何快速提升 ${kw}？专业选手的秘密训练法`,
+    kw => `${capitalize(seed)} 博主推荐：最值得练习的 ${kw} 方法`,
+    kw => `${capitalize(kw)} vs 传统方法：哪种更适合业余选手？`,
+    kw => `${capitalize(kw)} 全解析：技术要点 + 常见误区`,
+    kw => `练好 ${kw} 的 30 天计划：每日训练安排`,
+    kw => `${capitalize(kw)} 工具推荐：性价比最高的 5 款选择`,
+    kw => `顶尖球员如何训练 ${kw}？深度分析`,
   ];
 
-  // Pick varied keywords
   const picked = pickDiverse(allKws, 12);
 
   picked.forEach((kw, i) => {
-    const template = templates[i % templates.length];
-    const title = template(kw);
-    const item = document.createElement('div');
+    const title = templates[i % templates.length](kw);
+    const item  = document.createElement('div');
     item.className = 'idea-item';
-    item.innerHTML = `
-      <span class="idea-num">${i + 1}</span>
-      <span>${escHtml(title)}</span>`;
+    item.innerHTML = `<span class="idea-num">${i + 1}</span><span>${escHtml(title)}</span>`;
     item.addEventListener('click', () => {
-      navigator.clipboard.writeText(title.replace(/《|》/g, ''));
+      navigator.clipboard.writeText(title);
       item.style.borderColor = 'var(--accent)';
       setTimeout(() => { item.style.borderColor = ''; }, 1200);
     });
@@ -368,34 +326,34 @@ function renderArticleIdeas(keywords, seed) {
 /* ══════════ UTILS ══════════ */
 function escHtml(str) {
   return String(str || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
 function fmtDate(str) {
   try {
-    const d = new Date(str);
-    const now = new Date();
-    const diff = now - d;
-    if (diff < 3600000) return `${Math.floor(diff / 60000)} 分钟前`;
-    if (diff < 86400000) return `${Math.floor(diff / 3600000)} 小时前`;
+    const d = new Date(str), now = new Date(), diff = now - d;
+    if (diff < 3600000)   return `${Math.floor(diff / 60000)} 分钟前`;
+    if (diff < 86400000)  return `${Math.floor(diff / 3600000)} 小时前`;
     if (diff < 604800000) return `${Math.floor(diff / 86400000)} 天前`;
     return d.toLocaleDateString('zh-CN');
   } catch { return str; }
 }
 
-function capitalize(str) {
-  return str.charAt(0).toUpperCase() + str.slice(1);
+function fmtAge(ms) {
+  const diff = Date.now() - ms;
+  if (diff < 3600000)   return `${Math.floor(diff / 60000)} 分钟前`;
+  if (diff < 86400000)  return `${Math.floor(diff / 3600000)} 小时前`;
+  if (diff < 604800000) return `${Math.floor(diff / 86400000)} 天前`;
+  return `${Math.floor(diff / 2592000000)} 个月前`;
 }
+
+function capitalize(str) { return str.charAt(0).toUpperCase() + str.slice(1); }
 
 function pickDiverse(arr, n) {
   if (!arr.length) return [];
   const step = Math.max(1, Math.floor(arr.length / n));
   const result = [];
-  for (let i = 0; i < arr.length && result.length < n; i += step) {
-    result.push(arr[i]);
-  }
+  for (let i = 0; i < arr.length && result.length < n; i += step) result.push(arr[i]);
   return result;
 }

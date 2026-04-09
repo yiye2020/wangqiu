@@ -1,6 +1,5 @@
 import os
 import sys
-import json
 import re
 import requests
 import xml.etree.ElementTree as ET
@@ -15,8 +14,6 @@ load_dotenv()
 
 app = Flask(__name__)
 
-YOUTUBE_API_KEY = os.getenv('YOUTUBE_API_KEY', '')
-
 
 # ─────────────────────────── Routes ───────────────────────────
 
@@ -25,66 +22,49 @@ def index():
     return render_template('index.html')
 
 
-# ─────────────────────────── YouTube ───────────────────────────
+# ─────────────────────────── Reddit ────────────────────────────
 
-@app.route('/api/youtube')
-def youtube_videos():
-    query = request.args.get('q', 'tennis')
-    max_results = int(request.args.get('max_results', 12))
-    order = request.args.get('order', 'relevance')
+@app.route('/api/reddit')
+def reddit_content():
+    """Fetch hot posts from r/tennis via Reddit's free JSON API (no key needed)"""
+    subreddit = request.args.get('sub', 'tennis')
+    sort = request.args.get('sort', 'hot')  # hot, top, new, rising
+    limit = int(request.args.get('limit', 20))
 
-    if not YOUTUBE_API_KEY:
-        return jsonify({'videos': _youtube_mock(), 'source': 'mock',
-                        'message': '未配置 YouTube API Key，显示示例数据'})
+    url = f'https://www.reddit.com/r/{subreddit}/{sort}.json'
+    headers = {'User-Agent': 'TennisRadar/1.0 (content research tool)'}
 
     try:
-        search_url = 'https://www.googleapis.com/youtube/v3/search'
-        search_params = {
-            'part': 'snippet', 'q': query, 'type': 'video',
-            'maxResults': max_results, 'order': order,
-            'key': YOUTUBE_API_KEY, 'relevanceLanguage': 'en',
-        }
-        resp = requests.get(search_url, params=search_params, timeout=10)
+        resp = requests.get(url, params={'limit': limit}, headers=headers, timeout=10)
         resp.raise_for_status()
         data = resp.json()
 
-        video_ids = [item['id']['videoId'] for item in data.get('items', [])]
-        if not video_ids:
-            return jsonify({'videos': [], 'source': 'api'})
-
-        stats_resp = requests.get(
-            'https://www.googleapis.com/youtube/v3/videos',
-            params={'part': 'statistics', 'id': ','.join(video_ids), 'key': YOUTUBE_API_KEY},
-            timeout=10
-        )
-        stats_map = {item['id']: item.get('statistics', {})
-                     for item in stats_resp.json().get('items', [])}
-
-        videos = []
-        for item in data.get('items', []):
-            vid = item['id']['videoId']
-            s = item['snippet']
-            st = stats_map.get(vid, {})
-            thumb = s['thumbnails'].get('medium', s['thumbnails'].get('default', {}))
-            videos.append({
-                'id': vid,
-                'title': s['title'],
-                'channel': s['channelTitle'],
-                'thumbnail': thumb.get('url', ''),
-                'published': s['publishedAt'],
-                'description': s.get('description', '')[:120],
-                'url': f'https://www.youtube.com/watch?v={vid}',
-                'views': _fmt_num(st.get('viewCount', 0)),
-                'likes': _fmt_num(st.get('likeCount', 0)),
-                'comments': _fmt_num(st.get('commentCount', 0)),
-                'views_raw': int(st.get('viewCount', 0)),
+        posts = []
+        for child in data.get('data', {}).get('children', []):
+            p = child['data']
+            # skip stickied mod posts
+            if p.get('stickied'):
+                continue
+            posts.append({
+                'title': p['title'],
+                'author': p['author'],
+                'score': _fmt_num(p.get('score', 0)),
+                'score_raw': p.get('score', 0),
+                'comments': _fmt_num(p.get('num_comments', 0)),
+                'url': f"https://www.reddit.com{p['permalink']}",
+                'external_url': p.get('url', ''),
+                'thumbnail': p.get('thumbnail', '') if p.get('thumbnail', '').startswith('http') else '',
+                'flair': p.get('link_flair_text', ''),
+                'created': p.get('created_utc', 0),
+                'is_video': p.get('is_video', False),
+                'domain': p.get('domain', ''),
             })
 
-        return jsonify({'videos': videos, 'source': 'api'})
+        return jsonify({'posts': posts, 'subreddit': subreddit, 'sort': sort})
 
     except Exception as e:
-        return jsonify({'videos': _youtube_mock(), 'source': 'mock',
-                        'message': f'API 请求失败: {str(e)}'})
+        return jsonify({'posts': _reddit_mock(), 'source': 'mock',
+                        'message': f'Reddit 加载失败: {str(e)}'})
 
 
 # ─────────────────────────── Twitter / X ───────────────────────
@@ -108,7 +88,6 @@ def twitter_content():
                                 headers={'User-Agent': 'Mozilla/5.0'})
             resp.raise_for_status()
             root = ET.fromstring(resp.text)
-            ns = {'atom': 'http://www.w3.org/2005/Atom'}
 
             items = root.findall('.//item')
             if not items:
@@ -116,10 +95,10 @@ def twitter_content():
 
             tweets = []
             for item in items[:15]:
-                title_el  = item.find('title')
-                link_el   = item.find('link')
-                desc_el   = item.find('description')
-                pub_el    = item.find('pubDate')
+                title_el   = item.find('title')
+                link_el    = item.find('link')
+                desc_el    = item.find('description')
+                pub_el     = item.find('pubDate')
                 creator_el = item.find('{http://purl.org/dc/elements/1.1/}creator')
 
                 raw_content = ''
@@ -157,25 +136,24 @@ def twitter_content():
 
 @app.route('/api/instagram')
 def instagram_content():
-    """Instagram API 已严格限制，提供热门标签直链和顶级账号入口"""
     tags = [
-        {'tag': 'tennis', 'label': '#tennis', 'url': 'https://www.instagram.com/explore/tags/tennis/'},
-        {'tag': 'tennislife', 'label': '#tennislife', 'url': 'https://www.instagram.com/explore/tags/tennislife/'},
-        {'tag': 'tenniscoach', 'label': '#tenniscoach', 'url': 'https://www.instagram.com/explore/tags/tenniscoach/'},
+        {'tag': 'tennis',          'label': '#tennis',          'url': 'https://www.instagram.com/explore/tags/tennis/'},
+        {'tag': 'tennislife',      'label': '#tennislife',      'url': 'https://www.instagram.com/explore/tags/tennislife/'},
+        {'tag': 'tenniscoach',     'label': '#tenniscoach',     'url': 'https://www.instagram.com/explore/tags/tenniscoach/'},
         {'tag': 'tennistechnique', 'label': '#tennistechnique', 'url': 'https://www.instagram.com/explore/tags/tennistechnique/'},
-        {'tag': 'wimbledon', 'label': '#wimbledon', 'url': 'https://www.instagram.com/explore/tags/wimbledon/'},
-        {'tag': 'usopen', 'label': '#usopen', 'url': 'https://www.instagram.com/explore/tags/usopen/'},
-        {'tag': 'rolandgarros', 'label': '#rolandgarros', 'url': 'https://www.instagram.com/explore/tags/rolandgarros/'},
-        {'tag': 'australianopen', 'label': '#australianopen', 'url': 'https://www.instagram.com/explore/tags/australianopen/'},
-        {'tag': 'tennisserve', 'label': '#tennisserve', 'url': 'https://www.instagram.com/explore/tags/tennisserve/'},
-        {'tag': 'tennisforehand', 'label': '#tennisforehand', 'url': 'https://www.instagram.com/explore/tags/tennisforehand/'},
+        {'tag': 'wimbledon',       'label': '#wimbledon',       'url': 'https://www.instagram.com/explore/tags/wimbledon/'},
+        {'tag': 'usopen',          'label': '#usopen',          'url': 'https://www.instagram.com/explore/tags/usopen/'},
+        {'tag': 'rolandgarros',    'label': '#rolandgarros',    'url': 'https://www.instagram.com/explore/tags/rolandgarros/'},
+        {'tag': 'australianopen',  'label': '#australianopen',  'url': 'https://www.instagram.com/explore/tags/australianopen/'},
+        {'tag': 'tennisserve',     'label': '#tennisserve',     'url': 'https://www.instagram.com/explore/tags/tennisserve/'},
+        {'tag': 'tennisforehand',  'label': '#tennisforehand',  'url': 'https://www.instagram.com/explore/tags/tennisforehand/'},
     ]
     accounts = [
-        {'name': 'ATP Tour', 'handle': 'atptour', 'url': 'https://www.instagram.com/atptour/', 'followers': '4.2M'},
-        {'name': 'WTA', 'handle': 'wta', 'url': 'https://www.instagram.com/wta/', 'followers': '2.1M'},
-        {'name': 'Wimbledon', 'handle': 'wimbledon', 'url': 'https://www.instagram.com/wimbledon/', 'followers': '5.8M'},
-        {'name': 'US Open Tennis', 'handle': 'usopen', 'url': 'https://www.instagram.com/usopen/', 'followers': '3.4M'},
-        {'name': 'Roland-Garros', 'handle': 'rolandgarros', 'url': 'https://www.instagram.com/rolandgarros/', 'followers': '2.7M'},
+        {'name': 'ATP Tour',       'handle': 'atptour',       'url': 'https://www.instagram.com/atptour/',       'followers': '4.2M'},
+        {'name': 'WTA',            'handle': 'wta',           'url': 'https://www.instagram.com/wta/',           'followers': '2.1M'},
+        {'name': 'Wimbledon',      'handle': 'wimbledon',     'url': 'https://www.instagram.com/wimbledon/',     'followers': '5.8M'},
+        {'name': 'US Open Tennis', 'handle': 'usopen',        'url': 'https://www.instagram.com/usopen/',        'followers': '3.4M'},
+        {'name': 'Roland-Garros',  'handle': 'rolandgarros',  'url': 'https://www.instagram.com/rolandgarros/',  'followers': '2.7M'},
         {'name': 'Tennis Channel', 'handle': 'tennischannel', 'url': 'https://www.instagram.com/tennischannel/', 'followers': '1.2M'},
     ]
     return jsonify({'tags': tags, 'accounts': accounts})
@@ -217,17 +195,13 @@ def keyword_suggestions():
         kws = []
         for q in queries:
             try:
-                suggestions = _google_suggest(q)
-                kws.extend(suggestions)
+                kws.extend(_google_suggest(q))
             except Exception:
                 kws.append(q)
-        # deduplicate while preserving order
-        seen = set()
-        unique = []
+        seen, unique = set(), []
         for k in kws:
-            kl = k.lower()
-            if kl not in seen:
-                seen.add(kl)
+            if k.lower() not in seen:
+                seen.add(k.lower())
                 unique.append(k)
         results[category] = unique[:12]
 
@@ -235,9 +209,10 @@ def keyword_suggestions():
 
 
 def _google_suggest(query: str):
-    url = 'https://suggestqueries.google.com/complete/search'
-    resp = requests.get(url, params={'q': query, 'client': 'firefox', 'hl': 'en', 'gl': 'us'},
-                        headers={'User-Agent': 'Mozilla/5.0'}, timeout=6)
+    resp = requests.get(
+        'https://suggestqueries.google.com/complete/search',
+        params={'q': query, 'client': 'firefox', 'hl': 'en', 'gl': 'us'},
+        headers={'User-Agent': 'Mozilla/5.0'}, timeout=6)
     data = resp.json()
     return data[1] if len(data) > 1 else []
 
@@ -253,16 +228,15 @@ def _fmt_num(n):
     return str(n)
 
 
-def _youtube_mock():
+def _reddit_mock():
     return [
         {
-            'id': 'mock1', 'title': '【示例】请配置 YouTube API Key 获取真实数据',
-            'channel': 'Tennis Channel', 'thumbnail': '',
-            'published': '2025-04-01T00:00:00Z',
-            'description': '在页面右上角设置中填入您的 YouTube Data API v3 Key。',
-            'url': 'https://www.youtube.com/results?search_query=tennis',
-            'views': '1.2M', 'likes': '45K', 'comments': '3.2K', 'views_raw': 1200000,
-        },
+            'title': 'Reddit 数据加载失败，请检查网络连接',
+            'author': 'system', 'score': '0', 'score_raw': 0,
+            'comments': '0', 'url': 'https://www.reddit.com/r/tennis/',
+            'external_url': '', 'thumbnail': '', 'flair': '',
+            'created': 0, 'is_video': False, 'domain': 'reddit.com',
+        }
     ]
 
 
